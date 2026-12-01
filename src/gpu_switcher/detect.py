@@ -19,18 +19,24 @@ import shutil
 import subprocess
 import time
 
+from gpu_switcher.core import preference
+from gpu_switcher.core.config import Settings, try_load_settings
 from gpu_switcher.core.connectors import DisplayState, displays
+from gpu_switcher.core.preference import preference_path
 from gpu_switcher.core.udev import (
     MANAGED_RULE,
     is_display_gpu,
     join_continuations,
+    managed_rule_path,
     read_text,
     scan_rules,
     sets_preferred_gpu,
     tag_applied,
 )
 
-JOURNAL_UNIT = "/usr/bin/gnome-shell"
+# gnome-shell is identified by the executable it is running, not by a
+# distribution-specific install path or a (possibly truncated) comm name.
+GNOME_SHELL_EXE = "gnome-shell"
 # One journal query is bounded: reading a whole boot would otherwise hold up the
 # whole detection step.
 JOURNAL_TIMEOUT_S = 15
@@ -93,6 +99,12 @@ class Detection:
     # Whether udev currently carries the preferred-GPU tag on the configured card;
     # None when nothing was configured or udev could not be asked.
     tag_applied: bool | None = None
+    # Absolute path of the managed rule this snapshot read.
+    managed_rule: str = MANAGED_RULE
+    # PCI in the persistent preference file, or None when there is no
+    # preference or it could not be read. May differ from preferred_pci when
+    # the rule has not caught up with the choice.
+    preference_pci: str | None = None
 
     def gpu_title(self, gpu: Gpu) -> str:
         """Disambiguate identical model aliases with their PCI address."""
@@ -184,18 +196,38 @@ def last_primary_card(lines: list[str]) -> str | None:
     return card
 
 
+def _exe_basename(pid: int, proc_root: str = "/proc") -> str | None:
+    """Basename of the executable running as `pid`, or None when unreadable.
+
+    /proc/<pid>/exe is a symlink to the executable the process started. It is
+    the distribution-independent identity of a process: it holds no matter where
+    the binary is installed (a NixOS store path, /usr/bin elsewhere) and is not
+    subject to the 15-character comm truncation. A process owned by another user
+    cannot be read (EPERM) and yields None.
+    """
+    try:
+        target = os.readlink(f"{proc_root}/{pid}/exe")
+    except OSError:
+        return None
+    return os.path.basename(target)
+
+
 def gnome_shell_pids_for_uid(
-    tree: dict[int, tuple[int, str, int | None]], uid: int
+    tree: dict[int, tuple[int, str, int | None]], uid: int, proc_root: str = "/proc"
 ) -> list[int]:
     """gnome-shell pids owned by `uid`, sorted and deduplicated.
 
-    Scopes the running-primary attribution to our user without logind:
-    other users'/sessions' shells never count. Pids whose uid is unknown
-    (unreadable status) never match.
+    A pid counts when the executable it is running is gnome-shell (identity read
+    from /proc/<pid>/exe, so the install path and the comm name are irrelevant)
+    and it is owned by `uid`; scoping to our uid keeps other users'/sessions'
+    shells from counting without logind. Pids whose uid is unknown (unreadable
+    status) or whose executable cannot be read never match.
     """
     found = set()
-    for pid, (_ppid, comm, pid_uid) in tree.items():
-        if comm == "gnome-shell" and pid_uid == uid:
+    for pid, (_ppid, _comm, pid_uid) in tree.items():
+        if pid_uid != uid:
+            continue
+        if _exe_basename(pid, proc_root) == GNOME_SHELL_EXE:
             found.add(pid)
     return sorted(found)
 
@@ -242,16 +274,18 @@ def _process_tree(
 def _journal_argv(pid: int, since: str | None, user_journal: bool) -> list[str]:
     """Ask one journal for this shell's messages.
 
-    The executable match guards against a recycled pid, `-q` drops journalctl's
-    own headers and `-o cat` leaves bare message lines for
-    primary_card_from_line. Selection lines are matched here, not with `--grep`:
-    some distro builds of journalctl have no PCRE2 support and refuse the option
-    outright.
+    The query is scoped to the exact process by the reliable identifier
+    `_PID=` (unique within a boot, so no distribution-specific executable path
+    is needed and a recycled pid cannot answer for this shell) and bounded by
+    the shell's start instant; `-b` keeps this boot, `-q` drops journalctl's own
+    headers and `-o cat` leaves bare message lines for primary_card_from_line.
+    Selection lines are matched here, not with `--grep`: some distro builds of
+    journalctl have no PCRE2 support and refuse the option outright.
     """
     argv = ["journalctl"]
     if user_journal:
         argv.append("--user")
-    argv += ["-b", "-q", f"_PID={pid}", JOURNAL_UNIT, "-o", "cat"]
+    argv += ["-b", "-q", f"_PID={pid}", "-o", "cat"]
     if since is not None:
         # Bounded to this shell: a previous session's choice must not answer
         # for the current one.
@@ -458,8 +492,11 @@ def configured_tag_applied(
     return tag_applied(card)
 
 
-def detect() -> Detection:
+def detect(settings: Settings | None = None) -> Detection:
     """Full detection snapshot used by the UI."""
+    if settings is None:
+        settings = try_load_settings()
+    managed_rule = managed_rule_path(settings.rule_dir)
     gpus = []
     try:
         entries = sorted(os.listdir("/sys/class/drm"))
@@ -494,7 +531,13 @@ def detect() -> Detection:
             )
         )
     running_card, running_card_error = running_primary()
-    rule_state, preferred = managed_rule_status()
+    rule_state, preferred = managed_rule_status(managed_rule)
+    # The preference is read leniently: a broken file must not break the
+    # snapshot, it just shows no saved choice.
+    try:
+        preference_pci = preference.read_preference(preference_path(settings.state_dir))
+    except preference.PreferenceError:
+        preference_pci = None
     for g in gpus:
         g.in_use = g.card == running_card
         g.preferred = g.pci == preferred
@@ -506,10 +549,12 @@ def detect() -> Detection:
         # A rule this app cannot read is not reported as a conflict here: it
         # cannot be judged without root, and the helper refuses to write until it
         # has read every rule it is about to contradict.
-        conflicts=scan_rules().conflicts,
+        conflicts=scan_rules(managed_rule=managed_rule).conflicts,
         gnome_wayland=gnome_wayland_session(),
         rule_state=rule_state,
-        rule_mtime=rule_mtime(),
+        rule_mtime=rule_mtime(managed_rule),
         session_start=session_start_time(),
         tag_applied=configured_tag_applied(gpus, preferred, rule_state),
+        managed_rule=managed_rule,
+        preference_pci=preference_pci,
     )
