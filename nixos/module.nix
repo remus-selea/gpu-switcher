@@ -49,14 +49,19 @@ let
   udevadm = "${pkgs.systemd}/bin/udevadm";
   mkdir = "${pkgs.coreutils}/bin/mkdir";
 
+  # NixOS wraps gnome-shell, so the running image is the hidden runwrapper
+  # rather than the clean command name; match that basename via /proc/<pid>/exe.
+  shellExe = ".gnome-shell-wrapped";
+
   # The application's trusted system configuration, generated declaratively.
   # The helper treats a broken file as fatal, so keep it complete and valid.
   configFile = pkgs.writeText "gpu-switcher.toml" ''
-    state_dir = "${stateDir}"
-    rule_dir = "${ruleDir}"
-    udevadm = "${udevadm}"
-    locale_dir = "${package}/share/gpu-switcher/locale"
-  '';
+     state_dir = "${stateDir}"
+     rule_dir = "${ruleDir}"
+     udevadm = "${udevadm}"
+     locale_dir = "${package}/share/gpu-switcher/locale"
+     shell_exe = "${shellExe}"
+   '';
 
 in
 {

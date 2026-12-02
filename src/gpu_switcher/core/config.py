@@ -16,6 +16,7 @@ from dataclasses import dataclass
 CONFIG_PATH = "/etc/gpu-switcher/gpu-switcher.toml"
 DEFAULT_STATE_DIR = "/var/lib/gpu-switcher"
 DEFAULT_RULE_DIR = "/etc/udev/rules.d"
+DEFAULT_SHELL_EXE = "gnome-shell"
 
 
 class SettingsError(Exception):
@@ -30,11 +31,16 @@ class Settings:
     rule_dir: str
     udevadm: str | None = None
     locale_dir: str | None = None
+    shell_exe: str = DEFAULT_SHELL_EXE
 
 
 def default_settings() -> Settings:
     """The settings used when the configuration file is absent."""
-    return Settings(state_dir=DEFAULT_STATE_DIR, rule_dir=DEFAULT_RULE_DIR)
+    return Settings(
+        state_dir=DEFAULT_STATE_DIR,
+        rule_dir=DEFAULT_RULE_DIR,
+        shell_exe=DEFAULT_SHELL_EXE,
+    )
 
 
 def _absolute_path(value: object, key: str) -> str:
@@ -47,6 +53,14 @@ def _absolute_path(value: object, key: str) -> str:
     return value
 
 
+def _nonempty_string(value: object, key: str) -> str:
+    if not isinstance(value, str):
+        raise SettingsError(f"{key}: value must be a string")
+    if not value:
+        raise SettingsError(f"{key}: value must be non-empty")
+    return value
+
+
 def parse_settings(data: object) -> Settings:
     """Parse and validate a configuration table.
 
@@ -55,7 +69,7 @@ def parse_settings(data: object) -> Settings:
     """
     if not isinstance(data, dict):
         raise SettingsError("configuration must be a table")
-    known = {"state_dir", "rule_dir", "udevadm", "locale_dir"}
+    known = {"state_dir", "rule_dir", "udevadm", "locale_dir", "shell_exe"}
     unknown = set(data) - known
     if unknown:
         raise SettingsError("unknown configuration keys: " + ", ".join(sorted(unknown)))
@@ -74,11 +88,19 @@ def parse_settings(data: object) -> Settings:
     locale = data.get("locale_dir")
     locale_value = None if locale is None else _absolute_path(locale, "locale_dir")
 
+    shell_exe = data.get("shell_exe")
+    shell_exe_value = (
+        DEFAULT_SHELL_EXE
+        if shell_exe is None
+        else _nonempty_string(shell_exe, "shell_exe")
+    )
+
     return Settings(
         state_dir=state_dir,
         rule_dir=rule_dir,
         udevadm=udevadm_value,
         locale_dir=locale_value,
+        shell_exe=shell_exe_value,
     )
 
 

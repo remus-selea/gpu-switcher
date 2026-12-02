@@ -20,7 +20,7 @@ import subprocess
 import time
 
 from gpu_switcher.core import preference
-from gpu_switcher.core.config import Settings, try_load_settings
+from gpu_switcher.core.config import DEFAULT_SHELL_EXE, Settings, try_load_settings
 from gpu_switcher.core.connectors import DisplayState, displays
 from gpu_switcher.core.preference import preference_path
 from gpu_switcher.core.udev import (
@@ -35,8 +35,10 @@ from gpu_switcher.core.udev import (
 )
 
 # gnome-shell is identified by the executable it is running, not by a
-# distribution-specific install path or a (possibly truncated) comm name.
-GNOME_SHELL_EXE = "gnome-shell"
+# distribution-specific install path or a (possibly truncated) comm name. This
+# is the conventional default; the shell_exe configuration key overrides it for
+# distros that run the shell under a wrapped basename (NixOS's runwrapper).
+GNOME_SHELL_EXE = DEFAULT_SHELL_EXE
 # One journal query is bounded: reading a whole boot would otherwise hold up the
 # whole detection step.
 JOURNAL_TIMEOUT_S = 15
@@ -213,21 +215,24 @@ def _exe_basename(pid: int, proc_root: str = "/proc") -> str | None:
 
 
 def gnome_shell_pids_for_uid(
-    tree: dict[int, tuple[int, str, int | None]], uid: int, proc_root: str = "/proc"
+    tree: dict[int, tuple[int, str, int | None]],
+    uid: int,
+    proc_root: str = "/proc",
+    shell_exe: str = GNOME_SHELL_EXE,
 ) -> list[int]:
     """gnome-shell pids owned by `uid`, sorted and deduplicated.
 
-    A pid counts when the executable it is running is gnome-shell (identity read
-    from /proc/<pid>/exe, so the install path and the comm name are irrelevant)
-    and it is owned by `uid`; scoping to our uid keeps other users'/sessions'
-    shells from counting without logind. Pids whose uid is unknown (unreadable
-    status) or whose executable cannot be read never match.
+    A pid counts when the executable it is running is the configured shell
+    (identity read from /proc/<pid>/exe, so the install path and the comm name
+    are irrelevant) and it is owned by `uid`; scoping to our uid keeps other
+    users'/sessions' shells from counting without logind. Pids whose uid is
+    unknown (unreadable status) or whose executable cannot be read never match.
     """
     found = set()
     for pid, (_ppid, _comm, pid_uid) in tree.items():
         if pid_uid != uid:
             continue
-        if _exe_basename(pid, proc_root) == GNOME_SHELL_EXE:
+        if _exe_basename(pid, proc_root) == shell_exe:
             found.add(pid)
     return sorted(found)
 
@@ -326,7 +331,7 @@ def _read_journal(argv: list[str], journal: str) -> tuple[list[str], str | None]
     return out.stdout.splitlines(), None
 
 
-def running_primary() -> tuple[str | None, str | None]:
+def running_primary(shell_exe: str = GNOME_SHELL_EXE) -> tuple[str | None, str | None]:
     """Card picked by gnome-shell in our session (e.g. 'card2'), and the
     error text when no journal could be read (None on success).
 
@@ -350,7 +355,7 @@ def running_primary() -> tuple[str | None, str | None]:
     every start would train people to ignore the banner.
     """
     tree = _process_tree()
-    pids = gnome_shell_pids_for_uid(tree, os.getuid())
+    pids = gnome_shell_pids_for_uid(tree, os.getuid(), shell_exe=shell_exe)
     if len(pids) != 1:
         return None, None
     pid = pids[0]
@@ -396,10 +401,10 @@ def process_start_time(
     return None
 
 
-def session_start_time() -> float | None:
+def session_start_time(shell_exe: str = GNOME_SHELL_EXE) -> float | None:
     """Start time of our uid's single gnome-shell, or None when the
     attribution is ambiguous (same scoping as running_primary)."""
-    pids = gnome_shell_pids_for_uid(_process_tree(), os.getuid())
+    pids = gnome_shell_pids_for_uid(_process_tree(), os.getuid(), shell_exe=shell_exe)
     return process_start_time(pids[0]) if len(pids) == 1 else None
 
 
@@ -530,7 +535,7 @@ def detect(settings: Settings | None = None) -> Detection:
                 connected_displays=card_displays.connected_names,
             )
         )
-    running_card, running_card_error = running_primary()
+    running_card, running_card_error = running_primary(shell_exe=settings.shell_exe)
     rule_state, preferred = managed_rule_status(managed_rule)
     # The preference is read leniently: a broken file must not break the
     # snapshot, it just shows no saved choice.
@@ -553,7 +558,7 @@ def detect(settings: Settings | None = None) -> Detection:
         gnome_wayland=gnome_wayland_session(),
         rule_state=rule_state,
         rule_mtime=rule_mtime(managed_rule),
-        session_start=session_start_time(),
+        session_start=session_start_time(shell_exe=settings.shell_exe),
         tag_applied=configured_tag_applied(gpus, preferred, rule_state),
         managed_rule=managed_rule,
         preference_pci=preference_pci,

@@ -272,6 +272,43 @@ class GnomeShellPidsForUid(unittest.TestCase):
             os.symlink("/usr/bin/gnome-shell", os.path.join(pid_dir, "exe"))
             self.assertEqual(detect.gnome_shell_pids_for_uid(tree, 1000, root), [400])
 
+    def test_matches_a_configured_wrapped_basename(self) -> None:
+        # NixOS wraps gnome-shell, so the running image is the runwrapper; the
+        # configured basename names that wrapper rather than the clean name.
+        with tempfile.TemporaryDirectory() as root:
+            tree = self._build_proc_root(
+                root,
+                {
+                    2958: (
+                        ".gnome-shell-wr",
+                        1000,
+                        "/nix/store/abc-gnome-shell/bin/.gnome-shell-wrapped",
+                    ),
+                },
+            )
+            self.assertEqual(
+                detect.gnome_shell_pids_for_uid(
+                    tree, 1000, root, shell_exe=".gnome-shell-wrapped"
+                ),
+                [2958],
+            )
+
+    def test_default_name_does_not_match_a_wrapped_shell(self) -> None:
+        # Under the conventional name a wrapped shell is not matched, so a
+        # distro that does not configure shell_exe is unchanged.
+        with tempfile.TemporaryDirectory() as root:
+            tree = self._build_proc_root(
+                root,
+                {
+                    2958: (
+                        ".gnome-shell-wr",
+                        1000,
+                        "/nix/store/abc-gnome-shell/bin/.gnome-shell-wrapped",
+                    ),
+                },
+            )
+            self.assertEqual(detect.gnome_shell_pids_for_uid(tree, 1000, root), [])
+
 
 class ExeBasename(unittest.TestCase):
     """_exe_basename reads /proc/<pid>/exe and reports only the basename: the
@@ -478,6 +515,31 @@ class RunningPrimary(unittest.TestCase):
             card, error = detect.running_primary()
         self.assertEqual(card, "card2")
         self.assertIsNone(error)
+
+    def test_running_primary_matches_a_configured_wrapped_basename(self) -> None:
+        # NixOS wraps gnome-shell; the configured basename is the runwrapper,
+        # and the journal scoped to it yields the running primary.
+        result = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="noise\nGPU /dev/dri/card0 selected primary given udev rule\n",
+            stderr="",
+        )
+        wrapped = mock.patch.object(
+            detect,
+            "_exe_basename",
+            side_effect=lambda pid, *_a: (
+                ".gnome-shell-wrapped" if pid == 200 else "other"
+            ),
+        )
+        with (
+            self._stub(return_value=result),
+            mock.patch.object(detect, "_process_tree", return_value=self._TREE),
+            wrapped,
+            mock.patch("os.getuid", return_value=1000),
+        ):
+            card, error = detect.running_primary(shell_exe=".gnome-shell-wrapped")
+        self.assertEqual((card, error), ("card0", None))
 
     def test_running_primary_scopes_by_uid_without_logind(self) -> None:
         # Two gnome-shell pids from two users; only ours (uid 1000) may

@@ -16,6 +16,7 @@ from gpu_switcher.core import udev as udev_rules
 from gpu_switcher.core.config import (
     CONFIG_PATH,
     DEFAULT_RULE_DIR,
+    DEFAULT_SHELL_EXE,
     DEFAULT_STATE_DIR,
     Settings,
     SettingsError,
@@ -37,6 +38,7 @@ class ParseSettings(unittest.TestCase):
                 "rule_dir": "/run/udev/rules.d",
                 "udevadm": "/nix/store/abc-systemd/bin/udevadm",
                 "locale_dir": "/nix/store/abc-locale",
+                "shell_exe": ".gnome-shell-wrapped",
             }
         )
         self.assertEqual(
@@ -46,6 +48,7 @@ class ParseSettings(unittest.TestCase):
                 rule_dir="/run/udev/rules.d",
                 udevadm="/nix/store/abc-systemd/bin/udevadm",
                 locale_dir="/nix/store/abc-locale",
+                shell_exe=".gnome-shell-wrapped",
             ),
         )
 
@@ -70,6 +73,21 @@ class ParseSettings(unittest.TestCase):
             for bad in (42, "", "relative/path"):
                 with self.subTest(key=key, value=bad), self.assertRaises(SettingsError):
                     parse_settings({key: bad})
+
+    def test_shell_exe_defaults_to_the_conventional_name(self) -> None:
+        settings = parse_settings({"state_dir": "/state", "rule_dir": "/rules"})
+        self.assertEqual(settings.shell_exe, DEFAULT_SHELL_EXE)
+
+    def test_shell_exe_accepts_a_wrapped_basename(self) -> None:
+        # A wrapped basename is a plain non-empty string; it is not required to
+        # be absolute and may carry a leading dot and a slash.
+        settings = parse_settings({"shell_exe": ".gnome-shell-wrapped"})
+        self.assertEqual(settings.shell_exe, ".gnome-shell-wrapped")
+
+    def test_shell_exe_requires_a_nonempty_string(self) -> None:
+        for bad in (42, ""):
+            with self.subTest(value=bad), self.assertRaises(SettingsError):
+                parse_settings({"shell_exe": bad})
 
 
 class LoadSettings(unittest.TestCase):
