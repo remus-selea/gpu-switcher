@@ -23,7 +23,7 @@ with lib;
 let
   cfg = config.programs.gpu-switcher;
 
-  system = pkgs.system;
+  system = pkgs.stdenv.hostPlatform.system;
 
   # Resolve the package and its private runtime. `package` is optional; when it
   # is unset both are taken from the flake that ships this module.
@@ -56,12 +56,12 @@ let
   # The application's trusted system configuration, generated declaratively.
   # The helper treats a broken file as fatal, so keep it complete and valid.
   configFile = pkgs.writeText "gpu-switcher.toml" ''
-     state_dir = "${stateDir}"
-     rule_dir = "${ruleDir}"
-     udevadm = "${udevadm}"
-     locale_dir = "${package}/share/gpu-switcher/locale"
-     shell_exe = "${shellExe}"
-   '';
+    state_dir = "${stateDir}"
+    rule_dir = "${ruleDir}"
+    udevadm = "${udevadm}"
+    locale_dir = "${package}/share/gpu-switcher/locale"
+    shell_exe = "${shellExe}"
+  '';
 
 in
 {
@@ -71,7 +71,7 @@ in
     package = mkOption {
       type = types.nullOr types.package;
       default = null;
-      defaultText = literalExpression "getPackage pkgs.system";
+      defaultText = literalExpression "getPackage pkgs.stdenv.hostPlatform.system";
       description = ''
         The gpu-switcher package to install. When unset, the package built by
         the flake that provides this module is used.

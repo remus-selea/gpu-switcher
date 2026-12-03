@@ -58,7 +58,11 @@
             inherit version;
             src = self;
             unpackPhase = "true";
-            nativeBuildInputs = [ python3 pythonPackages.pygobject3 ] ++ giPackages;
+            nativeBuildInputs = [
+              python3
+              pythonPackages.pygobject3
+            ]
+            ++ giPackages;
             buildPhase = "true";
             dontConfigure = true;
             dontFixup = true;
@@ -89,7 +93,11 @@
             inherit version;
             src = self;
             unpackPhase = "true";
-            nativeBuildInputs = [ pkgs.gnumake pkgs.gettext pkgs.bash ];
+            nativeBuildInputs = [
+              pkgs.gnumake
+              pkgs.gettext
+              pkgs.bash
+            ];
             buildInputs = [ python3Gpu ];
             # The Makefile pins SHELL to /bin/bash, which is not a valid path
             # inside the Nix sandbox; steer make at the packaged bash instead.
@@ -134,11 +142,10 @@
 
       # The module resolves its package and runtime for the target system via
       # the closures below, so users can enable it without naming the package.
-      nixosModules.default =
-        (import ./nixos/module.nix) {
-          getPackage = system: (builtFor system).gpuSwitcher;
-          getRuntime = system: (builtFor system).python3Gpu;
-        };
+      nixosModules.default = (import ./nixos/module.nix) {
+        getPackage = system: (builtFor system).gpuSwitcher;
+        getRuntime = system: (builtFor system).python3Gpu;
+      };
 
       devShells = nixpkgs.lib.genAttrs systems (
         system:
